@@ -1,10 +1,43 @@
-# models: experiments only use tokenize, embed and embed_author.
+# models: experiments only use tokenize, embed, embed_author and words.
+
+import codecs
+import unicodedata
 
 import torch
 from transformers import AutoModel, AutoTokenizer
 
 MAX_LENGTH = 512
 BATCH_SIZE = 32
+
+
+def _byte_decoder():
+    # LUAR's byte-level BPE shows every byte as one printable character (space as Ġ, line break
+    # as Ċ), this maps them back to bytes
+    printable = (
+        list(range(ord("!"), ord("~") + 1))
+        + list(range(ord("¡"), ord("¬") + 1))
+        + list(range(ord("®"), ord("ÿ") + 1))
+    )
+    chars = printable[:]
+    shift = 0
+    for byte in range(256):
+        if byte not in printable:
+            printable.append(byte)
+            chars.append(256 + shift)
+            shift += 1
+    return {chr(char): byte for byte, char in zip(printable, chars)}
+
+
+BYTE_DECODER = _byte_decoder()
+BYTE_ENCODER = {byte: char for char, byte in BYTE_DECODER.items()}
+
+
+def _piece_kind(text):
+    if any(unicodedata.category(char)[0] in "LN" for char in text):
+        return "word"
+    if text.isspace():
+        return "whitespace"
+    return "symbol"
 
 
 class LuarMud:
@@ -23,6 +56,42 @@ class LuarMud:
         # truncated to MAX_LENGTH, <s> and </s> included
         token_ids = self.tokenizer(text, max_length=MAX_LENGTH, truncation=True, return_tensors="pt")["input_ids"][0]
         return token_ids, self.tokenizer.convert_ids_to_tokens(token_ids.tolist())
+
+    def words(self, tokens):
+        # [(word, positions)] over the content tokens, in order, as word_units in the old repo's
+        # effects/units.py. Whitespace and symbols are units of their own
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        pieces = []
+        pending = []
+        for position in range(1, len(tokens) - 1):
+            pending.append(position)
+            # a character split over several tokens belongs to the token that completes it
+            text = decoder.decode(bytes(BYTE_DECODER[char] for char in tokens[position]))
+            if text:
+                pieces.append((text, pending))
+                pending = []
+        if pending:
+            pieces.append((decoder.decode(b"", final=True), pending))
+
+        units = []
+        for text, positions in pieces:
+            kind = _piece_kind(text)
+            # a word piece without leading whitespace continues the word before it
+            if kind == "word" and units and units[-1][0] == "word" and not text[0].isspace():
+                _, word, word_positions = units[-1]
+                units[-1] = ("word", word + text, word_positions + positions)
+            else:
+                units.append((kind, text, positions))
+
+        # case is kept, whitespace units are named by their tokens (Ġ space, Ċ line break) to stay visible
+        result = []
+        for kind, text, positions in units:
+            if kind == "whitespace":
+                text = "".join(BYTE_ENCODER[byte] for byte in text.encode("utf-8"))
+            else:
+                text = text.strip()
+            result.append((text, positions))
+        return result
 
     @torch.no_grad()
     def embed(self, token_ids, replace=None, batch_size=BATCH_SIZE):
