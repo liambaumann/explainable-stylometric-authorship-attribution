@@ -5,7 +5,9 @@
 # one line per text: author, text
 # authors and files sorted
 
-import json, os
+import json
+import os
+
 
 def visible(folder):
     # skips hidden files

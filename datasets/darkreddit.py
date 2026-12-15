@@ -5,7 +5,8 @@
 # one line per text: author, text
 # keeps the source order
 
-import json, os
+import json
+import os
 
 os.makedirs("data/darkreddit", exist_ok=True)
 for split in ["train", "val", "test"]:
