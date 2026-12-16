@@ -4,7 +4,7 @@
 #                          [--model luar-mud] [--count 50] [--overwrite]
 #
 # Writes:
-# - `signatures.csv`: one row per author and word: `author, word, n, score1, score1_d20, score2, frequency`
+# - `signatures.csv`: one row per author and word: `author, word, n, cosine_shift, cosine_shift_d20, effect_vector, frequency`
 # - `vectors.pt`: `rows`, raw and corrected \Delta per row, `val_mean`
 # - `settings.json`
 
@@ -26,7 +26,7 @@ SAMPLE_SEED = 0
 MIN_COUNT = 2
 # damping × n / (n + d) keeps words found in few comments from ranking high
 DAMPING = 5
-# sensitivity check for score 1 only, not a main setting
+# sensitivity check for the cosine shift only, not a main setting
 DAMPING_D20 = 20
 
 
@@ -69,11 +69,11 @@ def raw_scores(plain, replaced):
     # float64, as in the old repo
     plain = torch.stack(plain).double()
     replaced = torch.stack(replaced).double()
-    score1 = 1 - torch.nn.functional.cosine_similarity(
+    cosine_shift = 1 - torch.nn.functional.cosine_similarity(
         plain.mean(dim=0), replaced.mean(dim=0), dim=0
     ).item()
     delta = (plain - replaced).mean(dim=0)
-    return score1, delta
+    return cosine_shift, delta
 
 
 def frequencies(occurrences):
@@ -88,7 +88,7 @@ def frequencies(occurrences):
 
 
 def score_words(gathered, occurrences):
-    # (signatures.csv rows, raw and corrected Δ in the same row order)
+    # (signatures.csv rows, raw and corrected Delta in the same row order)
     authors = list(gathered)
     raw = {}
     for author in authors:
@@ -97,14 +97,14 @@ def score_words(gathered, occurrences):
             raw[author][word] = raw_scores(plain, replaced)
 
     # zero-filled background: summed over the authors that have the word, divided by all authors
-    bg1 = {}
+    bg_cosine_shift = {}
     bg_delta = {}
     for author in authors:
-        for word, (score1, delta) in raw[author].items():
-            bg1[word] = bg1.get(word, 0.0) + score1
+        for word, (cosine_shift, delta) in raw[author].items():
+            bg_cosine_shift[word] = bg_cosine_shift.get(word, 0.0) + cosine_shift
             bg_delta[word] = bg_delta.get(word, torch.zeros_like(delta)) + delta
-    for word in bg1:
-        bg1[word] = bg1[word] / len(authors)
+    for word in bg_cosine_shift:
+        bg_cosine_shift[word] = bg_cosine_shift[word] / len(authors)
         bg_delta[word] = bg_delta[word] / len(authors)
 
     freq = frequencies(occurrences)
@@ -112,7 +112,7 @@ def score_words(gathered, occurrences):
     raw_deltas = []
     corrected_deltas = []
     for author in authors:
-        for word, (score1, delta) in raw[author].items():
+        for word, (cosine_shift, delta) in raw[author].items():
             # the comments of the author's sample that contain the word
             n = len(gathered[author][word][0])
             corrected_delta = delta - bg_delta[word]
@@ -124,8 +124,8 @@ def score_words(gathered, occurrences):
                 author,
                 word,
                 n,
-                (score1 - bg1[word]) * n / (n + DAMPING),
-                (score1 - bg1[word]) * n / (n + DAMPING_D20),
+                (cosine_shift - bg_cosine_shift[word]) * n / (n + DAMPING),
+                (cosine_shift - bg_cosine_shift[word]) * n / (n + DAMPING_D20),
                 corrected_delta.norm().item() * n / (n + DAMPING),
                 (freq[author][word] - bgf) * n / (n + DAMPING),
             ])
@@ -142,7 +142,7 @@ def load_signatures(name):
         table = list(csv.DictReader(f))
     for row in table:
         row["n"] = int(row["n"])
-        for column in ("score1", "score1_d20", "score2", "frequency"):
+        for column in ("cosine_shift", "cosine_shift_d20", "effect_vector", "frequency"):
             row[column] = float(row[column])
     vectors = torch.load(os.path.join(path, "vectors.pt"))
     return table, vectors, settings
@@ -169,7 +169,7 @@ def main():
     os.makedirs(path, exist_ok=True)
     with open(os.path.join(path, "signatures.csv"), "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["author", "word", "n", "score1", "score1_d20", "score2", "frequency"])
+        writer.writerow(["author", "word", "n", "cosine_shift", "cosine_shift_d20", "effect_vector", "frequency"])
         writer.writerows(rows)
     torch.save(
         {
@@ -177,7 +177,7 @@ def main():
             "rows": [[row[0], row[1]] for row in rows],
             "raw": torch.stack(raw_deltas).float(),
             "corrected": torch.stack(corrected_deltas).float(),
-            # mean plain embedding of all sampled val comments, for Δ-sum in Matching
+            # mean plain embedding of all sampled val comments, for Delta-sum in Matching
             "val_mean": torch.stack(plain_embeddings).double().mean(dim=0).float(),
         },
         os.path.join(path, "vectors.pt"),
