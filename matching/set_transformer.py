@@ -2,7 +2,7 @@
 # matching method. One configuration per run
 #
 # python -m matching.set_transformer --name <name> --signatures <signatures> --centroids <centroids>
-#     [--signature score1] [--k 1] [--unit-vectors learned|background-delta] [--width 16] [--overwrite]
+#     [--signature cosine_shift] [--k 1] [--unit-vectors learned|background-delta] [--width 16] [--overwrite]
 #
 # writes: matching.csv and settings.json
 
@@ -18,7 +18,15 @@ from torch import nn
 from esaa import check_new_run, write_settings
 from esaa.data import load_texts
 from esaa.model import load_model
-from matching.run import KS, SIGNATURE_TYPES, evaluate, load_inputs, rows_by_author, top_signatures, word_counts
+from matching.run import (
+    KS,
+    SIGNATURE_TYPES,
+    evaluate,
+    load_inputs,
+    rows_by_author,
+    top_signatures,
+    word_counts,
+)
 
 STEP = "set_transformer"
 NUM_BLOCKS = 2
@@ -39,7 +47,7 @@ EVAL_BATCH_SIZE = 512
 
 
 def background_deltas(table, vectors, pooled):
-    # raw − corrected Δ is the word's background Δ, the same for every author who has the word,
+    # raw − corrected Delta is the word's background Delta, the same for every author who has the word,
     # so the first author's row is taken
     background = vectors["raw"].double() - vectors["corrected"].double()
     first_row = {}
@@ -50,11 +58,12 @@ def background_deltas(table, vectors, pooled):
 
 
 def holdout_split(labels, num_authors):
-    # per author HOLDOUT_FRACTION of its train comments, one generator per author
     train_ids, holdout_ids = [], []
     for author in range(num_authors):
         ids = [i for i, label in enumerate(labels) if label == author]
-        held = set(random.Random(HOLDOUT_SEED).sample(ids, round(HOLDOUT_FRACTION * len(ids))))
+        held = set(
+            random.Random(HOLDOUT_SEED).sample(ids, round(HOLDOUT_FRACTION * len(ids)))
+        )
         train_ids += [i for i in ids if i not in held]
         holdout_ids += sorted(held)
     return train_ids, holdout_ids
@@ -66,7 +75,11 @@ def comment_sets(comment_counts, pooled):
     index = {word: j for j, word in enumerate(pooled)}
     sets = []
     for counts, num_words in comment_counts:
-        items = sorted((index[word], count / num_words) for word, count in counts.items() if word in index)
+        items = sorted(
+            (index[word], count / num_words)
+            for word, count in counts.items()
+            if word in index
+        )
         if not items:
             items = [(len(pooled), 0.0)]
         indices = torch.tensor([j for j, _ in items])
@@ -76,7 +89,6 @@ def comment_sets(comment_counts, pooled):
 
 
 def collate(sets, ids):
-    # padded (indices, values, padding mask) of the comments ids
     lengths = [len(sets[i][0]) for i in ids]
     length = max(lengths)
     indices = torch.zeros(len(ids), length, dtype=torch.long)
@@ -97,17 +109,24 @@ class SetTransformer(nn.Module):
         if unit_vectors == "learned":
             self.unit_embedding = nn.Embedding(num_words, width)
         else:
-            # fixed background Δ per word, projected to the width
             self.register_buffer("background", background)
             self.background_projection = nn.Linear(background.shape[1], width)
         self.input = nn.Linear(width + 1, width)
         self.empty = nn.Parameter(torch.randn(width))
         block = nn.TransformerEncoderLayer(
-            width, NUM_HEADS, FEEDFORWARD_FACTOR * width, dropout=DROPOUT, batch_first=True
+            width,
+            NUM_HEADS,
+            FEEDFORWARD_FACTOR * width,
+            dropout=DROPOUT,
+            batch_first=True,
         )
-        self.blocks = nn.TransformerEncoder(block, NUM_BLOCKS, enable_nested_tensor=False)
+        self.blocks = nn.TransformerEncoder(
+            block, NUM_BLOCKS, enable_nested_tensor=False
+        )
         self.seed = nn.Parameter(torch.randn(1, 1, width))
-        self.pool = nn.MultiheadAttention(width, NUM_HEADS, dropout=DROPOUT, batch_first=True)
+        self.pool = nn.MultiheadAttention(
+            width, NUM_HEADS, dropout=DROPOUT, batch_first=True
+        )
         self.output = nn.Linear(width, OUTPUT_DIM)
 
     def forward(self, indices, values, padding):
@@ -118,11 +137,15 @@ class SetTransformer(nn.Module):
         else:
             vectors = self.background_projection(self.background[safe])
         elements = self.input(torch.cat([vectors, values.unsqueeze(-1)], dim=-1))
-        elements = torch.where(empty.unsqueeze(-1), self.empty.expand_as(elements), elements)
+        elements = torch.where(
+            empty.unsqueeze(-1), self.empty.expand_as(elements), elements
+        )
         # no positional information, so the output ignores the order of the elements
         hidden = self.blocks(elements, src_key_padding_mask=padding)
         query = self.seed.expand(len(hidden), -1, -1)
-        pooled, _ = self.pool(query, hidden, hidden, key_padding_mask=padding, need_weights=False)
+        pooled, _ = self.pool(
+            query, hidden, hidden, key_padding_mask=padding, need_weights=False
+        )
         return self.output(pooled.squeeze(1))
 
 
@@ -131,20 +154,34 @@ def predict(model, sets, ids):
     outputs = []
     with torch.no_grad():
         for start in range(0, len(ids), EVAL_BATCH_SIZE):
-            outputs.append(model(*collate(sets, ids[start:start + EVAL_BATCH_SIZE])))
+            outputs.append(model(*collate(sets, ids[start : start + EVAL_BATCH_SIZE])))
     return torch.cat(outputs)
 
 
 def cosine_sims(outputs, centroids):
     # (comments × authors)
-    return nn.functional.normalize(outputs, dim=1) @ nn.functional.normalize(centroids, dim=1).T
+    return (
+        nn.functional.normalize(outputs, dim=1)
+        @ nn.functional.normalize(centroids, dim=1).T
+    )
 
 
-def train_one(sets, labels, train_ids, holdout_ids, centroids, num_words, width, unit_vectors, background):
-    # (model with the weights of its best holdout epoch, best holdout top-1)
+def train_one(
+    sets,
+    labels,
+    train_ids,
+    holdout_ids,
+    centroids,
+    num_words,
+    width,
+    unit_vectors,
+    background,
+):
     torch.manual_seed(SEED)
     model = SetTransformer(num_words, width, unit_vectors, background)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY
+    )
     generator = torch.Generator().manual_seed(SEED)
     targets = nn.functional.normalize(centroids, dim=1)
 
@@ -153,7 +190,7 @@ def train_one(sets, labels, train_ids, holdout_ids, centroids, num_words, width,
         model.train()
         order = torch.randperm(len(train_ids), generator=generator).tolist()
         for start in range(0, len(order), BATCH_SIZE):
-            ids = [train_ids[j] for j in order[start:start + BATCH_SIZE]]
+            ids = [train_ids[j] for j in order[start : start + BATCH_SIZE]]
             outputs = model(*collate(sets, ids))
             logits = nn.functional.normalize(outputs, dim=1) @ targets.T / TEMPERATURE
             loss = nn.functional.cross_entropy(logits, labels[ids])
@@ -162,10 +199,14 @@ def train_one(sets, labels, train_ids, holdout_ids, centroids, num_words, width,
             optimizer.step()
 
         sims = cosine_sims(predict(model, sets, holdout_ids), centroids)
-        correct, _, total = evaluate(sims, labels[holdout_ids])
-        print(f"epoch {epoch}: holdout top-1 {correct / total:.2%}")
-        if correct / total > best_top1:
-            best_top1, best_state, since_best = correct / total, copy.deepcopy(model.state_dict()), 0
+        top1, _ = evaluate(sims, labels[holdout_ids])
+        print(f"epoch {epoch}: holdout top-1 {top1:.2%}")
+        if top1 > best_top1:
+            best_top1, best_state, since_best = (
+                top1,
+                copy.deepcopy(model.state_dict()),
+                0,
+            )
         else:
             since_best += 1
         if since_best >= PATIENCE:
@@ -175,19 +216,27 @@ def train_one(sets, labels, train_ids, holdout_ids, centroids, num_words, width,
 
 
 def main():
-    parser = argparse.ArgumentParser(description="set transformer matching on the signatures")
+    parser = argparse.ArgumentParser(
+        description="set transformer matching on the signatures"
+    )
     parser.add_argument("--name", required=True)
     parser.add_argument("--signatures", required=True)
     parser.add_argument("--centroids", required=True)
-    parser.add_argument("--signature", choices=SIGNATURE_TYPES, default="score1")
-    parser.add_argument("--k", type=lambda v: v if v == "all" else int(v), choices=KS, default=1)
-    parser.add_argument("--unit-vectors", choices=["learned", "background-delta"], default="learned")
+    parser.add_argument("--signature", choices=SIGNATURE_TYPES, default="cosine_shift")
+    parser.add_argument(
+        "--k", type=lambda v: v if v == "all" else int(v), choices=KS, default=1
+    )
+    parser.add_argument(
+        "--unit-vectors", choices=["learned", "background-delta"], default="learned"
+    )
     parser.add_argument("--width", type=int, default=16)
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
     path = check_new_run(STEP, args.name, args.overwrite)
-    table, vectors, settings, authors, centroids = load_inputs(args.signatures, args.centroids)
+    table, vectors, settings, authors, centroids = load_inputs(
+        args.signatures, args.centroids
+    )
     centroids = centroids.float()
     signatures = top_signatures(rows_by_author(table, authors), args.signature, args.k)
     pooled = set()
@@ -201,23 +250,40 @@ def main():
 
     # LUAR is only needed for its tokenizer and words here, nothing is embedded
     luar = load_model(settings["model"])
-    train_counts, train_labels = word_counts(luar, load_texts(settings["dataset"], "train"), authors)
+    train_counts, train_labels = word_counts(
+        luar, load_texts(settings["dataset"], "train"), authors
+    )
     train_ids, holdout_ids = holdout_split(train_labels, len(authors))
     model, best_holdout_top1 = train_one(
-        comment_sets(train_counts, pooled), torch.tensor(train_labels), train_ids, holdout_ids,
-        centroids, len(pooled), args.width, args.unit_vectors, background,
+        comment_sets(train_counts, pooled),
+        torch.tensor(train_labels),
+        train_ids,
+        holdout_ids,
+        centroids,
+        len(pooled),
+        args.width,
+        args.unit_vectors,
+        background,
     )
 
-    test_counts, test_labels = word_counts(luar, load_texts(settings["dataset"], "test"), authors)
+    test_counts, test_labels = word_counts(
+        luar, load_texts(settings["dataset"], "test"), authors
+    )
     test_sets = comment_sets(test_counts, pooled)
-    sims = cosine_sims(predict(model, test_sets, list(range(len(test_sets)))), centroids)
-    correct, rr_sum, total = evaluate(sims, torch.tensor(test_labels))
+    sims = cosine_sims(
+        predict(model, test_sets, list(range(len(test_sets)))), centroids
+    )
+    top1, map_ = evaluate(sims, torch.tensor(test_labels))
 
     os.makedirs(path, exist_ok=True)
     with open(os.path.join(path, "matching.csv"), "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["method", "signature", "k", "seed", "correct", "rr_sum", "total"])
-        writer.writerow(["set_transformer", args.signature, args.k, "", correct, rr_sum, total])
+        writer.writerow(
+            ["method", "signature", "k", "seed", "top1", "map"]
+        )
+        writer.writerow(
+            ["set_transformer", args.signature, args.k, "", top1, map_]
+        )
     write_settings(
         path,
         {
@@ -232,7 +298,7 @@ def main():
             "best_holdout_top1": best_holdout_top1,
         },
     )
-    print(f"test top-1 {correct / total:.2%}, saved {path}")
+    print(f"test top-1 {top1:.2%}, saved {path}")
 
 
 if __name__ == "__main__":

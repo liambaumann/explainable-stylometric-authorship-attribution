@@ -1,4 +1,4 @@
-# matching: can the signatures attribute unseen test comments? TF-SVM and Δ-sum on each author's
+# matching: can the signatures attribute unseen test comments? TF-SVM and Delta-sum on each author's
 # top-k words, against random words and the full-model ceiling
 #
 # python -m matching.run --name <name> --signatures <signatures> --centroids <centroids> [--overwrite]
@@ -22,14 +22,13 @@ from esaa.model import load_model
 from signatures.run import load_signatures
 
 STEP = "matching"
-SIGNATURE_TYPES = ["score1", "score1_d20", "score2", "frequency"]
+SIGNATURE_TYPES = ["cosine_shift", "cosine_shift_d20", "effect_vector", "frequency"]
 KS = [1, 2, 5, 10, 20, 50, "all"]
 RANDOM_SEEDS = list(range(10))
 SVM_RANDOM_STATE = 0
 
 
 def load_inputs(signatures_name, centroids_name):
-    # (signature table, vectors, signature settings, authors, centroid matrix)
     table, vectors, settings = load_signatures(signatures_name)
     authors, centroid_matrix, centroid_settings = load_centroids(centroids_name)
     # the two runs are made separately, so nothing else stops them from mismatching
@@ -51,7 +50,6 @@ def rows_by_author(table, authors):
 
 
 def top_signatures(by_author, key, k):
-    # each author's top k words by key ("all": all of them), ties by word
     signatures = {}
     for author, entries in by_author.items():
         ranked = sorted(entries, key=lambda entry: (-entry[1][key], entry[1]["word"]))
@@ -62,7 +60,6 @@ def top_signatures(by_author, key, k):
 
 
 def random_signatures(by_author, k, seed):
-    # one generator per seed and k, authors in order
     rng = random.Random(seed)
     signatures = {}
     for author, entries in by_author.items():
@@ -97,7 +94,6 @@ def embed_texts(model, texts_by_author, authors):
 
 
 def tf_matrix(comment_counts, features):
-    # rows: comments, columns: features, value = occurrences of the word / the comment's words
     column = {word: j for j, word in enumerate(features)}
     rows, cols, values = [], [], []
     for i, (counts, num_words) in enumerate(comment_counts):
@@ -111,7 +107,6 @@ def tf_matrix(comment_counts, features):
 
 
 def fit_tf_svm(signatures, train_counts, train_labels):
-    # (svm, features): the features are the union of all authors' signature words
     features = set()
     for entries in signatures.values():
         for _, row in entries:
@@ -123,7 +118,6 @@ def fit_tf_svm(signatures, train_counts, train_labels):
 
 
 def fit_delta_sum(signatures, authors, corrected):
-    # one profile per author: the sum of its words' corrected Δ, length 1
     profiles = []
     for author in authors:
         rows = [i for i, _ in signatures[author]]
@@ -138,15 +132,14 @@ def cosine_matrix(a, b):
 
 
 def evaluate(scores, labels):
-    # (correct, reciprocal rank sum, total) from one score per comment and author;
     # ties count in the true author's favour
     true_scores = scores[torch.arange(len(labels)), labels]
     ranks = (scores > true_scores.unsqueeze(1)).sum(dim=1) + 1
-    return (ranks == 1).sum().item(), (1.0 / ranks).sum().item(), len(labels)
+    return (ranks == 1).double().mean().item(), (1 / ranks.double()).mean().item()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="TF-SVM and Δ-sum matching on the signatures")
+    parser = argparse.ArgumentParser(description="TF-SVM and Delta-sum matching on the signatures")
     parser.add_argument("--name", required=True)
     parser.add_argument("--signatures", required=True)
     parser.add_argument("--centroids", required=True)
@@ -190,7 +183,7 @@ def main():
     os.makedirs(path, exist_ok=True)
     with open(os.path.join(path, "matching.csv"), "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["method", "signature", "k", "seed", "correct", "rr_sum", "total"])
+        writer.writerow(["method", "signature", "k", "seed", "top1", "map"])
         writer.writerows(rows)
     write_settings(
         path,
