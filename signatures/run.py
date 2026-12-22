@@ -61,7 +61,9 @@ def embed_comments(model, comments, occurrences):
             plain_list, replaced_list = gathered[author].setdefault(word, ([], []))
             plain_list.append(embeddings[0])
             replaced_list.append(replaced)
-        print(f"[{i + 1}/{len(comments)}] {author}: {len(token_ids) - 2} tokens, {len(words)} words")
+        print(
+            f"[{i + 1}/{len(comments)}] {author}: {len(token_ids) - 2} tokens, {len(words)} words"
+        )
     return gathered, plain_embeddings
 
 
@@ -69,9 +71,12 @@ def raw_scores(plain, replaced):
     # float64, as in the old repo
     plain = torch.stack(plain).double()
     replaced = torch.stack(replaced).double()
-    cosine_shift = 1 - torch.nn.functional.cosine_similarity(
-        plain.mean(dim=0), replaced.mean(dim=0), dim=0
-    ).item()
+    cosine_shift = (
+        1
+        - torch.nn.functional.cosine_similarity(
+            plain.mean(dim=0), replaced.mean(dim=0), dim=0
+        ).item()
+    )
     delta = (plain - replaced).mean(dim=0)
     return cosine_shift, delta
 
@@ -120,15 +125,17 @@ def score_words(gathered, occurrences):
             for other in authors:
                 bgf += freq[other].get(word, 0.0)
             bgf = bgf / len(authors)
-            rows.append([
-                author,
-                word,
-                n,
-                (cosine_shift - bg_cosine_shift[word]) * n / (n + DAMPING),
-                (cosine_shift - bg_cosine_shift[word]) * n / (n + DAMPING_D20),
-                corrected_delta.norm().item() * n / (n + DAMPING),
-                (freq[author][word] - bgf) * n / (n + DAMPING),
-            ])
+            rows.append(
+                [
+                    author,
+                    word,
+                    n,
+                    (cosine_shift - bg_cosine_shift[word]) * n / (n + DAMPING),
+                    (cosine_shift - bg_cosine_shift[word]) * n / (n + DAMPING_D20),
+                    corrected_delta.norm().item() * n / (n + DAMPING),
+                    (freq[author][word] - bgf) * n / (n + DAMPING),
+                ]
+            )
             raw_deltas.append(delta)
             corrected_deltas.append(corrected_delta)
     return rows, raw_deltas, corrected_deltas
@@ -142,14 +149,21 @@ def load_signatures(name):
         table = list(csv.DictReader(f))
     for row in table:
         row["n"] = int(row["n"])
-        for column in ("cosine_shift", "cosine_shift_d20", "effect_vector", "frequency"):
+        for column in (
+            "cosine_shift",
+            "cosine_shift_d20",
+            "effect_vector",
+            "frequency",
+        ):
             row[column] = float(row[column])
     vectors = torch.load(os.path.join(path, "vectors.pt"))
     return table, vectors, settings
 
 
 def main():
-    parser = argparse.ArgumentParser(description="word signatures per author from val comments")
+    parser = argparse.ArgumentParser(
+        description="word signatures per author from val comments"
+    )
     parser.add_argument("--name", required=True)
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--model", default="luar-mud", choices=sorted(MODELS))
@@ -169,7 +183,17 @@ def main():
     os.makedirs(path, exist_ok=True)
     with open(os.path.join(path, "signatures.csv"), "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["author", "word", "n", "cosine_shift", "cosine_shift_d20", "effect_vector", "frequency"])
+        writer.writerow(
+            [
+                "author",
+                "word",
+                "n",
+                "cosine_shift",
+                "cosine_shift_d20",
+                "effect_vector",
+                "frequency",
+            ]
+        )
         writer.writerows(rows)
     torch.save(
         {
