@@ -1,19 +1,21 @@
 # truncation: does cutting texts at 510 content tokens change attribution, compared with splitting
 # long texts into consecutive pieces of at most 510 tokens
 #
-# python -m truncation.run --name <name> --dataset <dataset> [--count 50|all] [--overwrite]
+# python -m truncation.run --name <name> --dataset <dataset>
+#                          [--count 50|all] [--authors all|<n>] [--overwrite]
 #
 # writes: truncation.csv and settings.json
 
 import argparse
 import csv
 import os
+import random
 
 import torch
 
 from esaa import check_new_run, write_settings
-from esaa.centroids import DEFAULT_COUNT, SEED, compute_centroids, parse_count
-from esaa.data import load_texts
+from esaa.centroids import DEFAULT_COUNT, SEED, parse_count
+from esaa.data import load_texts, sample_ids
 from esaa.model import MAX_LENGTH, load_model
 from matching.run import cosine_matrix, embed_texts, evaluate
 
@@ -33,9 +35,8 @@ def split_text(model, text):
     return pieces
 
 
-def split_centroids(model, dataset, authors, samples):
-    # the same train texts as compute_centroids, all their pieces as one episode per author
-    train = load_texts(dataset, "train")
+def split_centroids(model, train, authors, samples):
+    # the same train texts as the truncated centroids, all their pieces as one episode per author
     rows = []
     for author in authors:
         pieces = []
@@ -59,12 +60,22 @@ def main():
     parser.add_argument("--name", required=True)
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--count", type=parse_count, default=DEFAULT_COUNT)
+    parser.add_argument("--authors", type=parse_count, default=None)
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
     path = check_new_run(STEP, args.name, args.overwrite)
     model = load_model(MODEL)
-    authors, truncated_centroids, samples = compute_centroids(model, args.dataset, args.count, SEED)
+    train = load_texts(args.dataset, "train")
+    # drawn over all authors, so each keeps the text ids compute_centroids gives it
+    samples = sample_ids(train, args.count, SEED)
+    authors = list(samples)
+    if args.authors is not None:
+        authors = sorted(random.Random(SEED).sample(authors, args.authors))
+    truncated = []
+    for author in authors:
+        truncated.append(model.embed_author([train[author][i] for i in samples[author]]))
+    truncated_centroids = torch.stack(truncated)
     test = load_texts(args.dataset, "test")
     labels = []
     for label, author in enumerate(authors):
@@ -73,7 +84,7 @@ def main():
 
     variants = [
         ("truncated", truncated_centroids, embed_texts(model, test, authors)),
-        ("split", split_centroids(model, args.dataset, authors, samples), embed_split_texts(model, test, authors)),
+        ("split", split_centroids(model, train, authors, samples), embed_split_texts(model, test, authors)),
     ]
     rows = []
     for variant, centroids, embeddings in variants:
@@ -91,9 +102,10 @@ def main():
             "dataset": args.dataset,
             "model": MODEL,
             "count": "all" if args.count is None else args.count,
+            "authors": "all" if args.authors is None else args.authors,
             "seed": SEED,
             "piece_length": PIECE_LENGTH,
-            "test": "all test texts",
+            "test": "all test texts of these authors",
         },
     )
     print("saved", path)
