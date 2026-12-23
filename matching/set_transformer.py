@@ -1,8 +1,8 @@
 # set transformer: maps the signature words that occur in a comment onto the author centroids, as a
-# matching method. One configuration per run
+# matching method. Trains every signature type, k and unit vectors combination
 #
 # python -m matching.set_transformer --name <name> --signatures <signatures> --centroids <centroids>
-#     [--signature cosine_shift] [--k 1] [--unit-vectors learned|background-delta] [--width 16] [--overwrite]
+#     [--width 16] [--overwrite]
 #
 # writes: matching.csv and settings.json
 
@@ -20,7 +20,6 @@ from esaa.data import load_texts
 from esaa.model import load_model
 from matching.run import (
     KS,
-    SIGNATURE_TYPES,
     evaluate,
     load_inputs,
     rows_by_author,
@@ -29,6 +28,8 @@ from matching.run import (
 )
 
 STEP = "set_transformer"
+SIGNATURE_TYPES = ["cosine_shift", "effect_vector", "frequency"]
+UNIT_VECTORS = ["learned", "background-delta"]
 NUM_BLOCKS = 2
 NUM_HEADS = 4
 FEEDFORWARD_FACTOR = 4
@@ -199,7 +200,7 @@ def train_one(
             optimizer.step()
 
         sims = cosine_sims(predict(model, sets, holdout_ids), centroids)
-        top1, _ = evaluate(sims, labels[holdout_ids])
+        top1, _, _ = evaluate(sims, labels[holdout_ids])
         print(f"epoch {epoch}: holdout top-1 {top1:.2%}")
         if top1 > best_top1:
             best_top1, best_state, since_best = (
@@ -222,13 +223,6 @@ def main():
     parser.add_argument("--name", required=True)
     parser.add_argument("--signatures", required=True)
     parser.add_argument("--centroids", required=True)
-    parser.add_argument("--signature", choices=SIGNATURE_TYPES, default="cosine_shift")
-    parser.add_argument(
-        "--k", type=lambda v: v if v == "all" else int(v), choices=KS, default=1
-    )
-    parser.add_argument(
-        "--unit-vectors", choices=["learned", "background-delta"], default="learned"
-    )
     parser.add_argument("--width", type=int, default=16)
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
@@ -238,52 +232,82 @@ def main():
         args.signatures, args.centroids
     )
     centroids = centroids.float()
-    signatures = top_signatures(rows_by_author(table, authors), args.signature, args.k)
-    pooled = set()
-    for entries in signatures.values():
-        for _, row in entries:
-            pooled.add(row["word"])
-    pooled = sorted(pooled)
-    background = None
-    if args.unit_vectors == "background-delta":
-        background = background_deltas(table, vectors, pooled)
+    by_author = rows_by_author(table, authors)
 
     # LUAR is only needed for its tokenizer and words here, nothing is embedded
     luar = load_model(settings["model"])
     train_counts, train_labels = word_counts(
         luar, load_texts(settings["dataset"], "train"), authors
     )
-    train_ids, holdout_ids = holdout_split(train_labels, len(authors))
-    model, best_holdout_top1 = train_one(
-        comment_sets(train_counts, pooled),
-        torch.tensor(train_labels),
-        train_ids,
-        holdout_ids,
-        centroids,
-        len(pooled),
-        args.width,
-        args.unit_vectors,
-        background,
-    )
-
     test_counts, test_labels = word_counts(
         luar, load_texts(settings["dataset"], "test"), authors
     )
-    test_sets = comment_sets(test_counts, pooled)
-    sims = cosine_sims(
-        predict(model, test_sets, list(range(len(test_sets)))), centroids
-    )
-    top1, map_ = evaluate(sims, torch.tensor(test_labels))
+    train_ids, holdout_ids = holdout_split(train_labels, len(authors))
+    train_labels = torch.tensor(train_labels)
+    test_labels = torch.tensor(test_labels)
+
+    rows = []
+    for signature in SIGNATURE_TYPES:
+        for k in KS:
+            signatures = top_signatures(by_author, signature, k)
+            pooled = set()
+            for entries in signatures.values():
+                for _, row in entries:
+                    pooled.add(row["word"])
+            pooled = sorted(pooled)
+            train_sets = comment_sets(train_counts, pooled)
+            test_sets = comment_sets(test_counts, pooled)
+
+            for unit_vectors in UNIT_VECTORS:
+                print(f"{signature}, k = {k}, {unit_vectors}")
+                background = None
+                if unit_vectors == "background-delta":
+                    background = background_deltas(table, vectors, pooled)
+                model, holdout_top1 = train_one(
+                    train_sets,
+                    train_labels,
+                    train_ids,
+                    holdout_ids,
+                    centroids,
+                    len(pooled),
+                    args.width,
+                    unit_vectors,
+                    background,
+                )
+                sims = cosine_sims(
+                    predict(model, test_sets, list(range(len(test_sets)))), centroids
+                )
+                top1, map_, macro_f1 = evaluate(sims, test_labels)
+                print(f"test top-1 {top1:.2%}")
+                rows.append(
+                    [
+                        "set_transformer",
+                        signature,
+                        k,
+                        unit_vectors,
+                        holdout_top1,
+                        top1,
+                        map_,
+                        macro_f1,
+                    ]
+                )
 
     os.makedirs(path, exist_ok=True)
     with open(os.path.join(path, "matching.csv"), "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(
-            ["method", "signature", "k", "seed", "top1", "map"]
+            [
+                "method",
+                "signature",
+                "k",
+                "unit_vectors",
+                "holdout_top1",
+                "top1",
+                "map",
+                "macro_f1",
+            ]
         )
-        writer.writerow(
-            ["set_transformer", args.signature, args.k, "", top1, map_]
-        )
+        writer.writerows(rows)
     write_settings(
         path,
         {
@@ -291,14 +315,13 @@ def main():
             "centroids": args.centroids,
             "dataset": settings["dataset"],
             "model": settings["model"],
-            "signature": args.signature,
-            "k": args.k,
-            "unit_vectors": args.unit_vectors,
+            "signature_types": SIGNATURE_TYPES,
+            "ks": KS,
+            "unit_vectors": UNIT_VECTORS,
             "width": args.width,
-            "best_holdout_top1": best_holdout_top1,
         },
     )
-    print(f"test top-1 {top1:.2%}, saved {path}")
+    print("saved", path)
 
 
 if __name__ == "__main__":

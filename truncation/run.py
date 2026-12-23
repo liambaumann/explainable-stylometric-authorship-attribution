@@ -106,7 +106,7 @@ def main():
     os.makedirs(path, exist_ok=True)
     with open(os.path.join(path, "truncation.csv"), "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["variant", "top1", "map"])
+        writer.writerow(["variant", "top1", "map", "macro_f1"])
         writer.writerows(rows)
     with open(os.path.join(path, "texts.csv"), "w", newline="") as f:
         writer = csv.writer(f)

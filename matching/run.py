@@ -13,6 +13,7 @@ from collections import Counter
 
 import scipy.sparse
 import torch
+from sklearn.metrics import f1_score
 from sklearn.svm import LinearSVC
 
 from esaa import check_new_run, write_settings
@@ -135,7 +136,11 @@ def evaluate(scores, labels):
     # ties count in the true author's favour
     true_scores = scores[torch.arange(len(labels)), labels]
     ranks = (scores > true_scores.unsqueeze(1)).sum(dim=1) + 1
-    return (ranks == 1).double().mean().item(), (1 / ranks.double()).mean().item()
+    top1 = (ranks == 1).double().mean().item()
+    map_ = (1 / ranks.double()).mean().item()
+    predictions = scores.argmax(dim=1)
+    macro_f1 = f1_score(labels.tolist(), predictions.tolist(), average="macro")
+    return top1, map_, macro_f1
 
 
 def main():
@@ -183,7 +188,7 @@ def main():
     os.makedirs(path, exist_ok=True)
     with open(os.path.join(path, "matching.csv"), "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["method", "signature", "k", "seed", "top1", "map"])
+        writer.writerow(["method", "signature", "k", "seed", "top1", "map", "macro_f1"])
         writer.writerows(rows)
     write_settings(
         path,
