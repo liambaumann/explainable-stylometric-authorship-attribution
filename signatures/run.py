@@ -1,7 +1,7 @@
 # signatures: per author and word, how much the author's val comments depend on the word
 #
 # python -m signatures.run --name <name> --dataset <dataset>
-#                          [--model luar-mud] [--count 50] [--overwrite]
+#                          [--model luar-mud] [--count 50|all] [--overwrite]
 #
 # Writes:
 # - `signatures.csv`: one row per author and word: `author, word, n, cosine_shift, cosine_shift_d20, effect_vector, frequency`
@@ -16,6 +16,7 @@ from collections import Counter
 import torch
 
 from esaa import check_new_run, read_settings, run_path, write_settings
+from esaa.centroids import parse_count
 from esaa.data import load_texts, sample_ids
 from esaa.model import MODELS, load_model
 
@@ -167,7 +168,7 @@ def main():
     parser.add_argument("--name", required=True)
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--model", default="luar-mud", choices=sorted(MODELS))
-    parser.add_argument("--count", type=int, default=DEFAULT_COUNT)
+    parser.add_argument("--count", type=parse_count, default=DEFAULT_COUNT)
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
 
@@ -212,7 +213,7 @@ def main():
             "dataset": args.dataset,
             "model": args.model,
             "split": "val",
-            "count": args.count,
+            "count": "all" if args.count is None else args.count,
             "sample_seed": SAMPLE_SEED,
             "unit": "word",
             "min_count": MIN_COUNT,

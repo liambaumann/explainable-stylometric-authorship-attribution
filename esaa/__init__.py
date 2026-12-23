@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(REPO_ROOT, "data")
@@ -28,6 +29,14 @@ def check_new_run(step, name, overwrite=False):
 
 
 def write_settings(path, settings):
+    try:
+        command = ["git", "describe", "--always", "--dirty"]
+        git = subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True)
+        git_commit = git.stdout.strip()
+    except OSError:
+        # no git installed
+        git_commit = ""
+    settings = {**settings, "git_commit": git_commit}
     os.makedirs(path, exist_ok=True)
     with open(os.path.join(path, "settings.json"), "w") as f:
         json.dump(settings, f, indent=2)

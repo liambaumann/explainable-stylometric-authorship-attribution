@@ -1,5 +1,5 @@
 torch==2.15.0
 transformers==5.27.1
 einops==0.8.2
-scikit-learn
-scipy
+scikit-learn==1.10.0
+scipy==1.18.1
