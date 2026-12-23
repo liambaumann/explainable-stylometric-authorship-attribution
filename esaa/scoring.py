@@ -8,10 +8,10 @@ def similarities(model, token_ids, centroid, replace):
     return torch.nn.functional.cosine_similarity(embeddings, centroid.unsqueeze(0), dim=1)
 
 
-def occlusion_scores(model, token_ids, centroid, n=1):
-    # score: how much the similarity drops when only the n tokens from this position on are replaced
-    starts = range(1, len(token_ids) - n)
-    sims = similarities(model, token_ids, centroid, [[]] + [list(range(s, s + n)) for s in starts])
+def occlusion_scores(model, token_ids, centroid):
+    # score: how much the similarity drops when only this position is replaced
+    positions = range(1, len(token_ids) - 1)
+    sims = similarities(model, token_ids, centroid, [[]] + [[p] for p in positions])
     base = sims[0]
     return base.item(), base - sims[1:]
 

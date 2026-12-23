@@ -1,4 +1,4 @@
-# shared code for every section (removal, keep, signatures, matching)
+# shared code for every section (occlusion (=removal+keep), signatures, matching)
 
 import json
 import os
