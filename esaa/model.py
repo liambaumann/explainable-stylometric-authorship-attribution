@@ -45,6 +45,7 @@ class LuarMud:
 
     def __init__(self, device=None):
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        print("device:", self.device)
         self.tokenizer = AutoTokenizer.from_pretrained(
             self.hub_id, trust_remote_code=True
         )
