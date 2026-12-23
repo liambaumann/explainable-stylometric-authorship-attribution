@@ -234,7 +234,7 @@ def main():
     centroids = centroids.float()
     by_author = rows_by_author(table, authors)
 
-    # LUAR is only needed for its tokenizer and words here, nothing is embedded
+    # LUAR is only used for its tokenizer and words here, nothing is embedded
     luar = load_model(settings["model"])
     train_counts, train_labels = word_counts(
         luar, load_texts(settings["dataset"], "train"), authors
