@@ -4,7 +4,7 @@
 # python -m truncation.run --name <name> --dataset <dataset>
 #                          [--count 50|all] [--authors all|<n>] [--overwrite]
 #
-# writes: truncation.csv and settings.json
+# writes: truncation.csv, texts.csv (one row per test text) and settings.json
 
 import argparse
 import csv
@@ -55,6 +55,12 @@ def embed_split_texts(model, texts_by_author, authors):
     return torch.stack(embeddings)
 
 
+def true_author_ranks(scores, labels):
+    # the ranks evaluate in matching/run.py averages, ties in the true author's favour
+    true_scores = scores[torch.arange(len(labels)), labels]
+    return (scores > true_scores.unsqueeze(1)).sum(dim=1) + 1
+
+
 def main():
     parser = argparse.ArgumentParser(description="attribution with truncated against split texts")
     parser.add_argument("--name", required=True)
@@ -78,8 +84,12 @@ def main():
     truncated_centroids = torch.stack(truncated)
     test = load_texts(args.dataset, "test")
     labels = []
+    texts = []
     for label, author in enumerate(authors):
-        labels.extend([label] * len(test[author]))
+        for i, text in enumerate(test[author]):
+            labels.append(label)
+            content_tokens = len(model.tokenizer(text, add_special_tokens=False)["input_ids"])
+            texts.append([author, i, content_tokens])
     labels = torch.tensor(labels)
 
     variants = [
@@ -87,15 +97,22 @@ def main():
         ("split", split_centroids(model, train, authors, samples), embed_split_texts(model, test, authors)),
     ]
     rows = []
+    ranks = []
     for variant, centroids, embeddings in variants:
         scores = cosine_matrix(embeddings.double(), centroids.double())
         rows.append([variant, *evaluate(scores, labels)])
+        ranks.append(true_author_ranks(scores, labels))
 
     os.makedirs(path, exist_ok=True)
     with open(os.path.join(path, "truncation.csv"), "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["variant", "top1", "map"])
         writer.writerows(rows)
+    with open(os.path.join(path, "texts.csv"), "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["author", "text_id", "content_tokens", "truncated_rank", "split_rank"])
+        for text, truncated_rank, split_rank in zip(texts, *ranks):
+            writer.writerow([*text, truncated_rank.item(), split_rank.item()])
     write_settings(
         path,
         {
